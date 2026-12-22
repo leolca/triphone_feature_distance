@@ -1,0 +1,349 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage[safe]{tipa}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[natbibapa]{apacite}
+\usepackage{xurl}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{hyperref}
+
+\title{Acoustic-Model-Grounded Distinctive-Feature Metrics: Cross-Linguistic Metric Learning, Spectral Divergence, and Sequential Phonotactic Coupling}
+
+\author{
+Leonardo Ara\'{u}jo\\
+\small Departamento de Engenharia de Telecomunica\c{c}\~{o}es e Mecatr\^{o}nica\\
+\small Universidade Federal de S\~{a}o Jo\~{a}o del-Rei (UFSJ), Ouro Branco, MG, Brazil\\
+\small \texttt{leolca@ufsj.edu.br}
+\and
+Hani Camille Yehia\\
+\small Departamento de Engenharia Eletr\^{o}nica\\
+\small Universidade Federal de Minas Gerais (UFMG), Belo Horizonte, MG, Brazil
+}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Distinctive-feature distances are widely used in quantitative phonology as cross-linguistic proxies for articulatory and perceptual contrast, yet unweighted feature counts treat all dimensions as equally salient. Here, we develop and evaluate an acoustic-model-grounded weighted distinctive-feature metric $d_w$ using representations extracted from speech-recognition models across 17 languages spanning nine families. From Kaldi GMM-HMM models (14 VoxCommunis and 3 Montreal Forced Aligner models), we obtain 40-dimensional LDA-MFCC phone centroids and pseudo-inverse-derived 23-band Mel spectral approximations to compute LDA-MFCC centroid distances and compressed symmetrized Itakura--Saito (IS) dissimilarities over full vowel--consonant inventories. Using within-language centered, equal-language-weighted non-negative least squares under leave-one-language-out cross-validation, $d_w$ outperforms unweighted Hamming, nested unweighted $L_1$, and random weight permutations in 17/17 sampled languages for both LDA-MFCC ($\rho$: $0.468 \to 0.631$, $+34.8\%$) and IS ($0.354 \to 0.491$, $+38.7\%$), with global gains concentrated on consonant--consonant and vowel--consonant contrasts, while reducing 2D MDS Procrustes disparity ($0.653 \to 0.434$ MFCC). Evaluating 17 Universal Dependencies corpora under quantile-binned Normalized Mutual Information confirms that sequential triphone coupling beyond C/V-template and position-aware C/V shuffling replicates in acoustic-model space ($17/17$ under IS), yet per-feature sequential MI is uncorrelated with acoustic feature weights ($\rho = -0.036, 95\%$ CI $[-0.514, 0.451]$), suggesting that static acoustic salience and sequential phonotactic organization capture empirically distinct aspects of phonological structure.
+\end{abstract}
+
+\noindent\textbf{Keywords:} distinctive features; metric learning; Itakura--Saito divergence; MFCC; multidimensional scaling; phonotactics; cross-linguistic acoustics
+
+\section{Introduction}
+Phonological theory and speech engineering share a foundational premise: speech sounds are not atomic symbols, but points in a structured multi-dimensional space governed by articulatory production and auditory perception \citep{jakobson1952,chomsky1968,stevens1989}. In quantitative phonology and computational typology, binary or ternary distinctive-feature vectors---such as those implemented in PanPhon v0.22.2 \citep{mortensen2016panphon}---provide a convenient universal coordinate system for comparing phoneme inventories and measuring sequential sound transitions across unrelated languages. PanPhon is particularly suited to cross-linguistic work because it maps arbitrary Unicode IPA segments to 24 ternary articulatory features across diverse inventories, though secondary articulations and suprasegmentals remain coarser than segmental place and manner. Crucially, learning weights over PanPhon features from speech-recognition models does not directly measure human perceptual importance; rather, it estimates an acoustic-model-grounded metric over articulatory feature differences, reflecting the acoustic distinctions preserved by a given model and front-end pipeline. Treating every distinctive feature with equal unit weight assumes that a change in $[\pm\text{voice}]$, $[\pm\text{tense}]$, or $[\pm\text{strident}]$ carries the same acoustic consequence as a change in a minor secondary articulation.
+
+Classic perceptual and phonetic studies show otherwise. In their confusion study of 16 English consonants in noise and filtering, \citet{miller1955} demonstrated that features differ sharply in perceptual robustness, with voicing and nasality surviving acoustic degradation far better than place of articulation. Similarly, \citet{liljencrants1972}, \citet{stevens1989}, \citet{lindblom1990}, and \citet{flemming2004} argued that phonological inventories and contrasts are shaped by auditory distinctiveness and articulatory economy, where prominent acoustic cues anchor perceptual dispersion more strongly than others.
+
+At the same time, extending earlier single-language English triphone analysis \citep{araujo2013thesis} to a companion cross-linguistic study across 17 Universal Dependencies corpora \citep{nivre2020universal} and nine language families using unweighted PanPhon Hamming distance \citep{mortensen2016panphon} has shown that natural words exhibit structured sequential organization: sequentially adjacent segments in a word cluster in an intermediate-distance band, and incoming feature-distance transitions $d_1$ systematically constrain outgoing transitions $d_2$ ($I(d_1; d_2) > 0$) even after controlling for each word's consonant--vowel (C/V) template. Yet because that cross-linguistic analysis relied on unweighted discrete feature counts, two fundamental questions remain open:
+\begin{enumerate}
+    \item Can we learn a \textbf{cross-linguistically generalizable weighted distinctive-feature metric} $d_w$ that aligns discrete phonological features with speech-derived acoustic-model distances across typologically diverse languages, both globally and within consonant/vowel classes?
+    \item When we replace unweighted feature distances with either \textbf{learned acoustic feature weights} $d_w$ or \textbf{direct acoustic-model distances} ($d_{\text{MFCC}}$ and symmetric Itakura--Saito divergence $d_{\text{IS}}$), do sequential phonotactic constraints persist in acoustic-model space, and how does the per-feature distribution of sequential constraints compare with acoustic salience?
+\end{enumerate}
+
+To ensure systematic empirical controls, we evaluate every claim against explicit baselines: leave-one-language-out (LOLO) and leave-one-family-out (LOFO) cross-validation across all 17 languages, nested hyperparameter selection, a nested unweighted $L_1$ baseline alongside Hamming distance, random permutations of the learned weights, within-class (V--V and C--C) vs.\ between-class (V--C) splits, equal-frequency (quantile) and binning-free sequential dependence measures, and both C/V-template-preserving and position-aware C/V-preserving shuffles.
+
+\section{Related Work}
+\subsection{Distinctive Features, Perceptual Confusion, and Sound Similarity}
+\citet{jakobson1952} originally defined distinctive features in both articulatory and acoustic terms, whereas \citet{chomsky1968} shifted toward an articulatory basis. \citet{miller1955} quantified feature-level perceptual channels via consonant confusion matrices, later formalized in psychophysical generalization theory by \citet{shepard1987}, where perceptual distance scales negatively with log confusability ($d_{ij} \propto -\log S_{ij}$). In computational phonology, \citet{kondrak2003} introduced multi-valued phonetic feature alignment for cognate detection, and \citet{mielke2012} developed a phonetically grounded metric of sound similarity combining acoustic and articulatory measurements. Meanwhile, \citet{kawasakifukumori1992} linked universal phonotactic constraints to acoustic modulation across consecutive segments. Nevertheless, unweighted feature counting \citep{mortensen2016panphon} remains standard in large-scale cross-linguistic work due to the historical scarcity of multilingual aligned acoustic measurements. What is new here is using pretrained multilingual ASR acoustic models as supervision to learn a cross-linguistically transferable feature-weighted metric without re-aligning raw audio.
+
+\subsection{Cross-Linguistic Acoustic Models and Spectral Metrics}
+The Montreal Forced Aligner \citep[MFA;][]{mcauliffe2017mfa} and the VoxCommunis corpus \citep{ahn2022voxcommunis} provide Kaldi-based GMM-HMM acoustic models and IPA lexicons trained on Mozilla Common Voice speech across dozens of languages. Each trained acoustic model encapsulates empirically estimated MFCC Gaussian mixtures for every phone in a language's inventory, enabling full-inventory acoustic comparisons without re-aligning raw audio.
+
+In speech engineering, Euclidean distance in Linear Discriminant Analysis (LDA) transformed Mel-Frequency Cepstral Coefficient (MFCC) space measures overall separation in a discriminatively projected cepstral representation. Complementarily, the \textbf{Itakura--Saito (IS) divergence} \citep{itakurasaito1968}, derived from maximum-likelihood autoregressive spectral estimation, compares reconstructed spectral envelopes and emphasizes relative spectral discrepancies (penalizing mismatches at spectral peaks more heavily than valleys). It is invariant to a common gain applied identically to both spectra (though not to independent rescaling of one spectrum), and we employ its symmetrized, $\log(1+\cdot)$-compressed form so that agreement between LDA-MFCC and IS confirms that learned weights are not tied to a single acoustic representation.
+
+\subsection{Phonotactic Dispersion and Functional Constraints}
+Corpus studies show that words cluster in phonological space beyond baseline phonotactics \citep{dautriche2017} and that high functional load inhibits contrast loss \citep{wedel2013}, reflecting competing pressures of articulatory economy \citep{zipf1949,martinet1955} and perceptual distinctiveness \citep{lindblom1990,flemming2004}. Testing whether word-internal triphone coupling replicates directly in acoustic-model space—and comparing measured per-feature sequential coupling against acoustic feature weights—directly tests the physical grounding of feature-space phonotactics.
+
+\section{Mathematical Formulation and Engineering Pipeline}
+Figure~\ref{fig:pipeline} summarizes the four-stage pipeline: (1) extract per-phone 40-dimensional LDA-MFCC centroids and pseudo-inverse-derived 23-band Mel spectral approximations from 17 Kaldi GMM-HMM acoustic models; (2) compute within-language pairwise acoustic distance matrices ($d_{\text{MFCC}}$ and compressed symmetric $d_{\text{IS}}$); (3) learn universal non-negative PanPhon feature weights $\hat{\mathbf{w}}$ via centered, equal-language-weighted NNLS under LOLO, LOFO, and nested cross-validation; and (4) test sequential triphone coupling across 17 UD corpora using 12-bin quantile NMI against C/V-template and position-aware C/V-template shuffles.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 5mm,
+  box/.style={draw=black!65, rounded corners=3pt, fill=blue!4, text width=3.2cm, align=center, font=\footnotesize, inner sep=5pt, minimum height=1.35cm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!65}
+]
+  \node[box] (m1) {\textbf{1. Acoustic Models}\\17 Kaldi GMM-HMMs\\(14 VoxCommunis, 3 MFA)\\$\rightarrow$ $\boldsymbol{\mu}_p^{\text{LDA}}, \hat{P}_p[m]$};
+  \node[box, right=of m1] (m2) {\textbf{2. Target Matrices}\\Within-language pairs:\\$d_{\text{MFCC}}(i,j)$ (Euclidean)\\$d_{\text{IS}}(i,j)$ (symm.\ IS)};
+  \node[box, right=of m2] (m3) {\textbf{3. Metric Learning}\\Centered NNLS ($\lambda=0.1$)\\LOLO, LOFO, Nested CV\\$\rightarrow$ weights $\hat{\mathbf{w}} \in \mathbb{R}^{24}_{\ge 0}$};
+  \node[box, right=of m3] (m4) {\textbf{4. Triphone NMI}\\17 UD v2 corpora\\12-bin quantile $\Delta\text{NMI}$\\C/V \& pos.-C/V shuffles};
+  \draw[arr] (m1) -- (m2);
+  \draw[arr] (m2) -- (m3);
+  \draw[arr] (m3) -- (m4);
+\end{tikzpicture}
+\caption{Overview of the cross-linguistic acoustic-model-grounded metric learning and sequential phonotactic validation pipeline.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Language Selection, Corpora, and Acoustic Model Extraction}
+We analyze 17 languages spanning nine language families: Indo-European (Germanic: English \texttt{en}, German \texttt{de}; Romance: Portuguese \texttt{pt}, Spanish \texttt{es}, French \texttt{fr}; Slavic: Polish \texttt{pl}, Russian \texttt{ru}; Indo-Aryan: Hindi \texttt{hi}; 8 languages), Uralic (Hungarian \texttt{hu}, Finnish \texttt{fi}), Turkic (Turkish \texttt{tr}), Austronesian (Indonesian \texttt{id}), Koreanic (Korean \texttt{ko}), Dravidian (Tamil \texttt{ta}), Afro-Asiatic (Semitic: Maltese \texttt{mt}), Austroasiatic (Vietnamese \texttt{vi}), and Niger-Congo (Yoruba \texttt{yo}). This sample matches the 17-language benchmark of our companion triphone study and was selected jointly for four criteria: (i) availability of Universal Dependencies v2 treebanks\footnote{Universal Dependencies (UD) v2 is a community-maintained collection of cross-linguistically consistent dependency treebanks in CoNLL-U format, standardizing word segmentation (including multiword tokens), morphology (lemmas, UPOS tags, and morphological features), and typed dependency syntax across languages.} \citep{nivre2020universal} (\texttt{UD\_English-EWT}, \texttt{UD\_German-GSD}, \texttt{UD\_Portuguese-Bosque}, \texttt{UD\_Spanish-GSD}, \texttt{UD\_French-GSD}, \texttt{UD\_Polish-PDB}, \texttt{UD\_Russian-GSD}, \texttt{UD\_Hindi-HDTB}, \texttt{UD\_Hungarian-Szeged}, \texttt{UD\_Finnish-TDT}, \texttt{UD\_Turkish-IMST}, \texttt{UD\_Indonesian-GSD}, \texttt{UD\_Korean-GSD}, \texttt{UD\_Tamil-TTB}, \texttt{UD\_Maltese-MUDT}, \texttt{UD\_Vietnamese-VTB}, and \texttt{UD\_Yoruba-YTB}; training splits for 16 languages and test split for Yoruba, as \texttt{UD\_Yoruba-YTB} provides only a test split), (ii) unified Epitran G2P coverage\footnote{Epitran is an open-source Python grapheme-to-phoneme (G2P) library that converts orthographic text into IPA (or X-SAMPA) across dozens of language--script pairs (originally introduced with 61 languages in \citealt{mortensen2018epitran}) and is widely used in ASR, TTS, and cross-lingual phonetic analysis.}, (iii) availability of pre-trained Kaldi GMM-HMM acoustic models\footnote{In Kaldi, GMM-HMM acoustic models pair Hidden Markov Models (\texttt{TransitionModel}) with diagonal-covariance Gaussian Mixture Models (\texttt{DiagGMM}/\texttt{AmDiagGMM}) indexed by zero-based \texttt{pdf-id}s; context-dependent triphone states are clustered via top-down phonetic decision trees into shared \texttt{pdf-id}s, making this architecture standard for forced alignment in MFA-style workflows.} \citep{povey2011kaldi}, and (iv) typological breadth across nine families. For 14 languages (\texttt{fi\_vxc\_acoustic27}, \texttt{fr\_vxc\_acoustic27}, \texttt{hi\_epi\_acoustic17}, \texttt{hu\_xpf\_acoustic27}, \texttt{id\_epi\_acoustic17}, \texttt{ko\_vxc\_acoustic20}, \texttt{mt\_epi\_acoustic27}, \texttt{pl\_epi\_acoustic27}, \texttt{pt\_vxc\_acoustic27}, \texttt{ru\_epi\_acoustic27}, \texttt{ta\_epi\_acoustic17}, \texttt{tr\_xpf\_acoustic17}, \texttt{vi\_epi\_acoustic27}, \texttt{yo\_vxc\_acoustic27}), we use VoxCommunis models\footnote{VoxCommunis (\url{https://huggingface.co/datasets/pacscilab/VoxCommunis}) distributes MFA-trained Kaldi acoustic models, pronunciation lexicons (built from Epitran, XPF, Charsiu, Common Voice Utils, MFA G2P, or custom dictionaries), forced-aligned TextGrids, and speaker metadata derived from Mozilla Common Voice speech.} \citep{ahn2022voxcommunis}; for English (\texttt{english\_mfa}), German (\texttt{german\_mfa}), and Spanish (\texttt{spanish\_mfa}), we use official MFA models\footnote{Official Montreal Forced Aligner (MFA) pretrained acoustic models, pronunciation dictionaries, G2P models, and training configurations are hosted under \url{https://huggingface.co/MontrealCorpusTools} (and indexed via \texttt{MontrealCorpusTools/mfa-models}).} \citep{mcauliffe2017mfa}. Across all 17 models, \texttt{meta.json} confirms an identical front-end configuration: 13 static MFCCs computed from 23 Mel bins with cepstral liftering ($L_{\text{cep}} = 22$), spliced across a 7-frame window ($\pm 3$ context) and projected via a $40 \times 91$ LDA matrix. Because each language's LDA matrix is trained independently, raw LDA coordinates are never compared across languages; all acoustic distances are computed and standardized strictly within each language.
+
+Binary Kaldi \texttt{final.mdl} (which stores the HMM \texttt{<TransitionModel>}, the phone-to-state \texttt{<Triples>} mapping, and all tied diagonal-covariance \texttt{<DiagGMM>} emission densities) and \texttt{lda.mat} (which stores the $40 \times 91$ Linear Discriminant Analysis projection matrix $\mathbf{A}$) files are parsed directly in Python via IEEE-754 float32 binary struct decoding. Each tied acoustic PDF state $s$ is modeled by a $G_s$-component diagonal-covariance Gaussian mixture indexed by component $g \in \{1, \dots, G_s\}$, with mixture weights $\omega_{s,g} \ge 0$ ($\sum_{g=1}^{G_s} \omega_{s,g} = 1$), component mean vectors $\boldsymbol{\mu}_{s,g} \in \mathbb{R}^{40}$, and diagonal covariance matrices $\boldsymbol{\Sigma}_{s,g} \in \mathbb{R}^{40 \times 40}$. Rather than storing $\boldsymbol{\mu}_{s,g}$ and $\boldsymbol{\Sigma}_{s,g}$ directly, Kaldi stores the precision (inverse-variance) vector $\boldsymbol{\lambda}_{s,g} = \text{diag}(\boldsymbol{\Sigma}_{s,g}^{-1}) \in \mathbb{R}^{40}_{>0}$ and the precision-scaled mean $\tilde{\boldsymbol{\mu}}_{s,g} = \boldsymbol{\lambda}_{s,g} \odot \boldsymbol{\mu}_{s,g} \in \mathbb{R}^{40}$, where $\odot$ denotes the element-wise (Hadamard) product. Recovering each component mean via element-wise (Hadamard) division $\boldsymbol{\mu}_{s,g} = \tilde{\boldsymbol{\mu}}_{s,g} \oslash \boldsymbol{\lambda}_{s,g}$, the mixture-weighted centroid $\bar{\boldsymbol{\mu}}_s$ of state $s$ in 40-dimensional LDA-MFCC space is:
+\begin{equation}
+    \bar{\boldsymbol{\mu}}_s = \sum_{g=1}^{G_s} \omega_{s,g} \left( \tilde{\boldsymbol{\mu}}_{s,g} \oslash \boldsymbol{\lambda}_{s,g} \right) \in \mathbb{R}^{40}.
+\end{equation}
+Note that $\bar{\boldsymbol{\mu}}_s$ summarizes only the first moment of the state emission distribution and discards within-state covariance and multimodality. To aggregate context-dependent tied states into context-independent IPA phone centroids, each phone $p$ is mapped to its associated tied \texttt{pdf-id}s via \texttt{phones.txt} and the \texttt{<Triples>} transition table (where multiple context-dependent triphone states may share a tied \texttt{pdf-id}), and weighted by $c_{p,s}$: for VoxCommunis models, $c_{p,s}$ is the aligned frame occupancy count\footnote{During forced alignment, speech audio is sliced into 10\,ms frames (25\,ms windows); $c_{p,s}$ records how many training frames were aligned to tied PDF state $s$ while realizing phone $p$, weighting each phone centroid by its empirical frequency of acoustic realizations.} for phone $p$ in PDF state $s$ from \texttt{phone\_pdf.counts}; for \texttt{en}, \texttt{de}, and \texttt{es}, where occupancy files are absent, $c_{p,s}$ counts the occurrences of state $s$ associated with phone $p$ in \texttt{phones.txt} and the \texttt{<Triples>} transition table of \texttt{final.mdl} (an unweighted state-association frequency rather than empirical frame occupancy; Section~\ref{sec:lolo_res} verifies that excluding these three MFA models leaves all conclusions unchanged). Excluding \texttt{sil}, \texttt{spn}, and \texttt{<eps>} and retaining IPA segments recognized by PanPhon v0.22.2 yields $27$ to $98$ matched phones per language (mean $51.1$):
+\begin{equation}
+    \boldsymbol{\mu}_p^{\text{LDA}} = \frac{\sum_s c_{p,s} \bar{\boldsymbol{\mu}}_s}{\sum_s c_{p,s}} \in \mathbb{R}^{40}.
+\end{equation}
+
+\subsection{Mel-Spectral Envelope Reconstruction and Itakura--Saito Divergence}
+Using the Moore--Penrose pseudoinverse $\mathbf{A}^+$ of \texttt{lda.mat} ($\mathbf{A} \in \mathbb{R}^{40 \times 91}$), we project $\boldsymbol{\mu}_p^{\text{LDA}}$ back to the spliced MFCC space and extract the center-frame 13-dimensional static MFCC vector $\mathbf{c}_p = (\mathbf{A}^+ \boldsymbol{\mu}_p^{\text{LDA}})_{[39:52]} \in \mathbb{R}^{13}$ (selecting frame $t=0$ from the 7-frame $\pm 3$ spliced vector and stripping away the left and right temporal context frames at indices $0$--$38$ and $52$--$90$). Because $\mathbf{A}$ has a 51-dimensional null space, $\mathbf{c}_p$ is a minimum-norm pseudo-inverse approximation rather than an exact recovery of the original center-frame cepstrum. Zero-padding $\mathbf{c}_p$ (retaining $c_0$ energy) from 13 to $M = 23$ coefficients, applying the orthonormal Type-II inverse DCT, and exponentiating yields a pseudo-inverse-derived Mel-spectral approximation $\hat{P}_p[m]$ across the $M = 23$ Mel filterbank bins:
+\begin{equation}
+    \hat{P}_p[m] = \exp\!\left( \text{IDCT}_M(\mathbf{c}_p)[m] \right), \qquad m = 1, \dots, M \; (M = 23).
+\end{equation}
+In our main pipeline, cepstral liftering ($L_{\text{cep}} = 22$) is left in place on $\mathbf{c}_p$; a sensitivity check dividing coefficients $k \in \{1,\dots,12\}$ (leaving $c_0$ unliftered) by the Kaldi lifter curve $1 + \frac{L_{\text{cep}}}{2}\sin(\pi k / L_{\text{cep}})$ before $\text{IDCT}_{23}$ yielded an arithmetic mean Spearman correlation of $\rho = 0.667$ (min--max range $0.558$--$0.824$) between the liftered and unliftered $d_{\text{IS}}$ distance matrices across the 17 languages. Using $\boldsymbol{\mu}_i^{\text{LDA}}, \boldsymbol{\mu}_j^{\text{LDA}}$ from Eq.~(2) and the pseudo-inverse-derived Mel spectral approximations $\hat{P}_i[m], \hat{P}_j[m]$ from Eq.~(3), we define two acoustic-model-derived distance matrices over all distinct phone pairs $(i, j)$:
+\begin{align}
+    d_{\text{MFCC}}(i, j) &= \lVert \boldsymbol{\mu}_i^{\text{LDA}} - \boldsymbol{\mu}_j^{\text{LDA}} \rVert_2, \\
+    d_{\text{IS}}(i, j) &= \log\!\left( 1 + \frac{1}{2M} \sum_{m=1}^{M} \left[ \frac{\hat{P}_i[m]}{\hat{P}_j[m]} + \frac{\hat{P}_j[m]}{\hat{P}_i[m]} - 2 \right] \right).
+\end{align}
+Here $d_{\text{IS}}$ is a $\log(1+\cdot)$-compressed symmetric dissimilarity derived from the classical Itakura--Saito divergence $\frac{1}{M}\sum_m (\hat{P}_i/\hat{P}_j - \log(\hat{P}_i/\hat{P}_j) - 1)$, where averaging both directions cancels the logarithmic terms. Because $\hat{P}_p$ is reconstructed from context-averaged LDA centroids rather than raw aligned speech frames, $d_{\text{IS}}$ represents a spectral-envelope approximation rather than a direct signal-level divergence.
+
+\subsection{Supervised Metric Learning and Nested Baselines}
+Each phone $p$ is represented by its 24-dimensional ternary PanPhon vector $\boldsymbol{\phi}_p \in \{-1, 0, +1\}^{24}$, with absolute feature differences $\mathbf{x}_{ij} = |\boldsymbol{\phi}_i - \boldsymbol{\phi}_j| \in \{0, 1, 2\}^{24}$. To avoid confounding feature weighting with ternary coding (where opposite values $+1$ vs.\ $-1$ yield $|\Delta\phi| = 2$ while unspecified mismatches yield $1$), we compare our learned metric against \textbf{both} unweighted Hamming distance $d_{\text{H}}(i,j) = \sum_{k=1}^{24} \mathbb{I}[\phi_{i,k} \neq \phi_{j,k}]$ and the strictly nested unweighted $L_1$ baseline $d_{L_1}(i,j) = \sum_{k=1}^{24} |\phi_{i,k} - \phi_{j,k}|$ ($\mathbf{w} = \mathbf{1}$).
+
+Unsupervised covariance whitening (regularized Mahalanobis distance $(\boldsymbol{\Sigma} + \lambda\mathbf{I})^{-1}$) is unsuited here because dividing by variance penalizes correlated major-class/manner bundles (\texttt{syl}, \texttt{son}, \texttt{cons}, \texttt{cont}, \texttt{voice}) while amplifying rare features. Instead, we learn non-negative weights $\mathbf{w} \ge \mathbf{0}$ for $d_w(i,j) = \mathbf{w}^\top \mathbf{x}_{ij}$ directly against acoustic-model distances. To eliminate intercept bias and ensure all training languages contribute equally regardless of inventory size ($351$ pairs in Indonesian vs.\ $4{,}753$ in English), for each language $\ell$ with $N_{\text{pairs}}^{(\ell)} = \binom{|P_{\text{ac}}^{(\ell)}|}{2}$ unordered phone pairs $(i < j)$, we compute the centered feature-difference vector $\dot{\mathbf{x}}_{ij}^{(\ell)} = \mathbf{x}_{ij}^{(\ell)} - \bar{\mathbf{x}}^{(\ell)}$ and the within-language $z$-scored acoustic target distance $\dot{y}_{ij}^{(\ell)} = (y_{ij}^{(\ell)} - \bar{y}^{(\ell)}) / s_y^{(\ell)}$ (where $y_{ij}^{(\ell)}$ is either $d_{\text{MFCC}}(i,j)$ or $d_{\text{IS}}(i,j)$, with language mean $\bar{y}^{(\ell)}$ and standard deviation $s_y^{(\ell)}$). Weighting each language's residual sum of squares by $1/N_{\text{pairs}}^{(\ell)}$, we estimate the optimal non-negative weight vector $\hat{\mathbf{w}} \in \mathbb{R}^{24}_{\ge 0}$ via $L_2$-regularized non-negative least squares \citep{lawson1974}:
+\begin{equation}
+    \hat{\mathbf{w}} = \arg\min_{\mathbf{w} \ge \mathbf{0}} \sum_{\ell \in \mathcal{L}_{\text{train}}} \frac{1}{N_{\text{pairs}}^{(\ell)}} \sum_{i < j} \left( \mathbf{w}^\top \dot{\mathbf{x}}_{ij}^{(\ell)} - \dot{y}_{ij}^{(\ell)} \right)^2 + \lambda \lVert\mathbf{w}\rVert_2^2,
+\end{equation}
+where $\mathcal{L}_{\text{train}}$ denotes the training language set (the 16 non-held-out languages in each Leave-One-Language-Out fold, all languages outside the held-out family in each Leave-One-Family-Out fold, or all 17 languages for the universal summary weights; no separate validation split is used) and $\lambda > 0$ is the ridge regularization penalty. Estimated weights are normalized post hoc so that $\frac{1}{24}\sum_{k=1}^{24} \hat{w}_k = 1.0$; because within-language centering removes language-specific offsets and scales, $\hat{\mathbf{w}}$ captures within-language relative feature salience rather than absolute cross-linguistic physical units. Sweeping $\lambda \in \{0.01, 0.1, 1.0, 10.0\}$ under LOLO cross-validation showed stable performance ($\rho_{\text{MFCC}} \in [0.626, 0.631]$, $\rho_{\text{IS}} \in [0.463, 0.491]$), and we fix $\lambda = 0.1$ globally; a full nested cross-validation selecting $\lambda$ independently inside each of the 17 outer folds (over 16 inner LOLO folds) yielded virtually identical out-of-sample performance ($\rho_{\text{MFCC}} = 0.6306$, $\rho_{\text{IS}} = 0.4905$), ruling out hyperparameter selection bias. Finally, to verify robustness against PanPhon feature collinearity (the strongest pairwise correlations across all pairs being \texttt{syl}--\texttt{tense} $r=+0.764$, \texttt{syl}--\texttt{cons} $+0.748$, \texttt{cor}--\texttt{distr} $+0.704$, and \texttt{cons}--\texttt{tense} $+0.617$), dropping the redundant features \{\texttt{syl}, \texttt{cons}, \texttt{cont}, \texttt{cor}\} leaves out-of-sample LOLO generalization unchanged ($\rho_{\text{MFCC}} = 0.6287$, $\rho_{\text{IS}} = 0.4921$).
+
+\subsection{Falsifiability Controls, MDS, and Sequential Triphone NMI}
+All statistical comparisons use exact \textbf{two-sided Wilcoxon signed-rank tests} across $N = 17$ languages (reporting $W$ as the smaller of the two rank sums, so $17/17$ outcomes yield $W = 0.0, p = 1.53 \times 10^{-5}$), supplemented by $5{,}000$-resample bootstrap $95\%$ confidence intervals. Four controls structure our evaluation:
+\begin{enumerate}
+    \item \textbf{LOLO, LOFO, \& Weight Permutations:} Each language $\ell$ is evaluated using $\hat{\mathbf{w}}_{-\ell}$ fitted on the other 16 languages, and compared against Hamming, $L_1$, and 50 random permutations $\pi(\hat{\mathbf{w}}_{-\ell})$ generated independently per held-out language and target metric, evaluated globally and separately within vowel--vowel (V--V), consonant--consonant (C--C), and vowel--consonant (V--C) pairs. In addition, under 9-fold Leave-One-Family-Out (LOFO) validation, each language is evaluated exclusively in the fold where its entire language family is held out.
+    \item \textbf{2D Classical MDS and Procrustes Alignment:} Following \citet{kruskal1964} and \citet{gower1966}, double-centered distance matrices $-\frac{1}{2}\mathbf{J}\mathbf{D}^2\mathbf{J}$ yield 2D phonetic maps (noting that $d_{\text{H}}$, $d_{L_1}$, $d_w$, and $d_{\text{IS}}$ are non-Euclidean, so negative eigenvalues are truncated consistently to zero across all matrices), compared as a complementary geometric assessment via Procrustes disparity\footnote{Procrustes disparity ($M^2 \in [0, 1]$) is the residual sum of squared differences between two normalized point configurations after optimal alignment under translation, uniform scaling, and orthogonal rotation/reflection, isolating genuine geometric disagreement once arbitrary MDS coordinate differences are removed.}.
+    \item \textbf{UD Triphone Pipeline and Quantile Sequential NMI:} Non-punctuation alphabetic word tokens from 17 Universal Dependencies v2 treebanks \citep{nivre2020universal} are lowercased, transcribed into IPA with Epitran v1.35.3 \citep{mortensen2018epitran} (using CMUdict/Flite lexicon lookup for English, where Epitran's rule-based map is unavailable), and segmented via PanPhon's \texttt{ipa\_segs()}. Retaining words $\ge 3$ segments whose segments are $100\%$ covered by each language's acoustic inventory yields $7{,}773$ (Yoruba) to $840{,}898$ (Polish) token-weighted word-internal triphones (mean coverage $82.2\%$; $38.2\%$ in German to $100.0\%$ in Hindi and Tamil). Every word-internal triphone $(c_t, c_{t+1}, c_{t+2})$ contributes a consecutive-transition distance pair $(d_1, d_2) = (d(c_t, c_{t+1}), d(c_{t+1}, c_{t+2}))$. To equalize marginal entropies across discrete and continuous metrics, pairwise distances are discretized into $B = 12$ \textbf{equal-frequency (quantile) bins} whose bin edges are computed from each language's real triphone pairs and applied identically to both real and shuffled sequences (preventing empty-bin artifacts and ensuring identical sample sizes $N_{\text{tri}}$ in both distributions; $B=12$ equal-width bins and binning-free $|r|$ serve as sensitivity checks, and statistical inference is conducted strictly at the language level across $N = 17$ corpora). We quantify sequential dependence between the binned incoming distance $d_1$ and outgoing distance $d_2$ using \textbf{Normalized Mutual Information (NMI)}:
+    \begin{equation}
+        \text{NMI}(d_1; d_2) = \frac{H(d_1) + H(d_2) - H(d_1, d_2)}{\min(H(d_1), H(d_2))}, \qquad \Delta\text{NMI} = \text{NMI}_{\text{real}} - \overline{\text{NMI}}_{\text{CV}},
+    \end{equation}
+    where $\overline{\text{NMI}}_{\text{CV}}$ is averaged over 20 Monte Carlo shuffles permuting consonants among consonant slots and vowels among vowel slots within each word (testing sequential dependence beyond C/V alternation, though not all syllable or morphological constraints; we additionally test a 100-seed \textbf{position-aware C/V shuffle} that restricts permutations to segments sharing both C/V class and word-initial, medial, or final position). Weighted sequential evaluations use LOLO weights $\hat{\mathbf{w}}_{-\ell}$.
+    \item \textbf{Measured Per-Feature Sequential Profile:} For each feature $k \in \{1,\dots,24\}$, we compute the adjacent transition mutual information $I(\phi_{t,k}; \phi_{t+1,k}) - \overline{I}_{\text{CV}}(\phi_{t,k}; \phi_{t+1,k})$ directly across all 17 corpora and correlate this empirical sequential profile with $\hat{\mathbf{w}}$.
+\end{enumerate}
+
+\section{Results}
+\subsection{Cross-Linguistic Acoustic Generalization (LOLO CV)}
+\label{sec:lolo_res}
+As a preliminary perceptual check on English, fitting NNLS weights to \citet{miller1955} 16-consonant confusions via \citet{shepard1987} scaling ($d_{ij} = -\log(S_{ij} + 0.005)$) improved in-sample Spearman $\rho$ ($0.355 \to 0.759$), but excluded vowels and sonorants (zeroing 15 features) and failed to improve fixed-bin triphone $\Delta\text{NMI}$ over Hamming ($p = 0.518$). Conversely, evaluating our \textbf{out-of-sample LOLO acoustic-model weights} $\hat{\mathbf{w}}_{-\text{en}}$ (trained on the 16 non-English languages alone) directly against those 120 \citet{miller1955} consonant pairs substantially outperforms unweighted Hamming ($\rho = 0.327, p = 2.65 \times 10^{-4}$) and unweighted $L_1$ ($\rho = 0.355, p = 6.85 \times 10^{-5}$), achieving $\rho = 0.604$ ($p = 2.71 \times 10^{-13}$) for LDA-MFCC weights and $\rho = 0.621$ ($p = 3.61 \times 10^{-14}$) for IS weights.
+
+Using full-inventory acoustic models overcomes the zero-weight problem: LOLO-weighted $d_w$ outperforms unweighted Hamming, unweighted $L_1$, and 50 random weight permutations in \textbf{17/17 languages} for both targets (Figure~\ref{fig:lolo_rsa} and Table~\ref{tab:lolo_proc}):
+\begin{itemize}
+    \item \textbf{LDA-MFCC Euclidean:} Mean Spearman $\rho$ rises from $0.438$ (Hamming), $0.468$ ($L_1$), and $0.358$ (random permutations) to \textbf{$0.631$} ($+34.8\%$ relative to $L_1$; $W = 0.0$, two-sided $p = 1.53 \times 10^{-5}$ against all three baselines; $17/17$ higher).
+    \item \textbf{Symmetric Itakura--Saito:} Mean $\rho$ rises from $0.339$ (Hamming), $0.354$ ($L_1$), and $0.262$ (random permutations) to \textbf{$0.491$} ($+38.7\%$ relative to $L_1$; $W = 0.0$, two-sided $p = 1.53 \times 10^{-5}$ against all three baselines; $17/17$ higher).
+\end{itemize}
+This gain holds under both model-source stratification and strict family-level holdout: training and evaluating exclusively within the 14 VoxCommunis languages (excluding \texttt{en}, \texttt{de}, and \texttt{es}) yields virtually identical LOLO gains in $14/14$ languages ($0.456 \to 0.627$ MFCC; $0.336 \to 0.478$ IS) and near-identical weights ($r = 0.9948$ MFCC, $r = 0.9929$ IS vs.\ the 17-language fit), matching the $3/3$ gain in the MFA models ($0.522 \to 0.646$ MFCC; $0.438 \to 0.549$ IS). Under \textbf{Leave-One-Family-Out (LOFO)} cross-validation holding out each of the nine families (including all 8 Indo-European languages simultaneously), $d_w$ still beats $L_1$ in $17/17$ languages for both LDA-MFCC ($0.468 \to 0.626$, $W = 0.0, p = 1.53 \times 10^{-5}$) and Itakura--Saito ($0.354 \to 0.489$, $W = 0.0, p = 1.53 \times 10^{-5}$).
+
+Breaking pairs down by phonological class reveals where the gain originates: within \textbf{consonant--consonant (C--C)} pairs, LOLO-$w$ beats $L_1$ in \textbf{17/17 languages} for both LDA-MFCC ($0.407 \to 0.631$, $W = 0.0, p = 1.53 \times 10^{-5}$) and Itakura--Saito ($0.383 \to 0.521$, $W = 0.0, p = 1.53 \times 10^{-5}$), and likewise in \textbf{17/17} for \textbf{vowel--consonant (V--C)} pairs ($0.487 \to 0.689$, $p = 1.53 \times 10^{-5}$). Within \textbf{vowel--vowel (V--V)} pairs alone, however, global weights do not beat $L_1$ ($0.334$ vs.\ $0.422$, $p = 0.051$ MFCC; $0.306$ vs.\ $0.341$, $p = 0.404$ IS), because a single global $\mathbf{w}$ prioritizes broad C--C and V--C acoustic cues over fine vowel height/backness trade-offs. Fitting class-specific LOLO weights ($d_w^{CC}, d_w^{VV}, d_w^{VC}$) directly confirms this: $d_w^{VV}$ outperforms $L_1$ in $15/17$ languages for LDA-MFCC ($0.422 \to 0.596$) and $17/17$ for IS ($0.341 \to 0.591$), alongside $17/17$ gains for $d_w^{CC}$ ($0.643$ MFCC, $0.573$ IS) and $d_w^{VC}$ ($0.697$ MFCC, $0.430$ IS).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_lolo_rsa.pdf}
+\caption{Out-of-sample LOLO Representational Similarity Analysis (Spearman $\rho$) across 17 languages comparing random weight permutations, unweighted Hamming, nested unweighted $L_1$, and LOLO-weighted $d_w$ against (A) LDA-MFCC Euclidean distance and (B) Symmetric Itakura--Saito divergence.}
+\label{fig:lolo_rsa}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_heatmap_phonematrix.pdf}
+\caption{Normalized pairwise distance heatmaps for the 37 Korean IPA phones, sharing the same Optimal Leaf Ordering (computed on LDA-MFCC) on both axes across all three panels: (A) LDA-MFCC centroid distance, (B) out-of-sample LOLO-weighted $d_w$, and (C) unweighted Hamming distance. Dashed lines mark the four major acoustic blocks along the diagonal: (1--12) vowels and glides \textipa{[i, \textturnmrleg, e, E, j, o, \textturnv, a, h, w, u, \textturnm]}, (13--18) liquids, nasals, and lenis \textipa{[l, \textfishhookr, b, m, n, N]}, (19--31) oral stops (including unreleased \textipa{[t\textcorner, k\textcorner, p\textcorner]} and aspirated/tense series), and (32--37) sibilant fricatives and affricates \textipa{[t\textctc', s', s, t\textctc, t\textctc\super{h}, d\textctz]}. LOLO-weighted $d_w$ recovers the diagonal cluster structure of the acoustic reference far more closely than unweighted Hamming (note that OLO arranges rows/columns to highlight clustering, so the figure illustrates geometric recovery rather than independent category discovery; see Appendix~\ref{app:family_heatmaps} for representatives of the remaining eight language families).}
+\label{fig:hm_phonematrix}
+\end{figure}
+
+\begin{table}[htbp]
+\caption{Out-of-sample LOLO Spearman $\rho$ (including nested $L_1$ and 50-seed random permutations) and 2D MDS Procrustes disparity against LDA-MFCC and Symmetric Itakura--Saito maps across 17 languages.}
+\centering\scriptsize\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{llrcccccccccccc}
+\toprule
+Code & Language & $|P_{\text{ac}}|$ & \multicolumn{4}{c}{LDA-MFCC $\rho$} & \multicolumn{4}{c}{Itakura--Saito $\rho$} & \multicolumn{2}{c}{Procrustes (MFCC)} & \multicolumn{2}{c}{Procrustes (IS)} \\
+\cmidrule(lr){4-7} \cmidrule(lr){8-11} \cmidrule(lr){12-13} \cmidrule(lr){14-15}
+ & & & Rand & Ham & $L_1$ & $d_w$ & Rand & Ham & $L_1$ & $d_w$ & $L_1$ & $d_w$ & $L_1$ & $d_w$ \\
+\midrule
+\texttt{en} & English    & 98 & 0.433 & 0.556 & 0.576 & \textbf{0.595} & 0.346 & 0.455 & 0.466 & \textbf{0.476} & 0.609 & \textbf{0.421} & 0.738 & \textbf{0.706} \\
+\texttt{de} & German     & 52 & 0.397 & 0.539 & 0.550 & \textbf{0.712} & 0.295 & 0.400 & 0.402 & \textbf{0.558} & 0.598 & \textbf{0.425} & 0.751 & \textbf{0.675} \\
+\texttt{pt} & Portuguese & 40 & 0.320 & 0.358 & 0.394 & \textbf{0.560} & 0.135 & 0.189 & 0.198 & \textbf{0.365} & 0.637 & \textbf{0.490} & 0.848 & \textbf{0.708} \\
+\texttt{es} & Spanish    & 44 & 0.336 & 0.392 & 0.441 & \textbf{0.631} & 0.318 & 0.392 & 0.445 & \textbf{0.613} & 0.762 & \textbf{0.509} & 0.782 & \textbf{0.576} \\
+\texttt{fr} & French     & 40 & 0.377 & 0.483 & 0.494 & \textbf{0.593} & 0.239 & 0.320 & 0.316 & \textbf{0.447} & 0.615 & \textbf{0.550} & \textbf{0.803} & 0.841 \\
+\texttt{pl} & Polish     & 58 & 0.359 & 0.446 & 0.476 & \textbf{0.731} & 0.249 & 0.315 & 0.342 & \textbf{0.444} & 0.685 & \textbf{0.363} & 0.868 & \textbf{0.661} \\
+\texttt{ru} & Russian    & 71 & 0.304 & 0.379 & 0.414 & \textbf{0.644} & 0.234 & 0.278 & 0.307 & \textbf{0.386} & 0.689 & \textbf{0.422} & 0.847 & \textbf{0.696} \\
+\texttt{hi} & Hindi      & 61 & 0.386 & 0.459 & 0.473 & \textbf{0.556} & 0.286 & 0.389 & 0.383 & \textbf{0.555} & 0.727 & \textbf{0.484} & 0.829 & \textbf{0.805} \\
+\texttt{hu} & Hungarian  & 62 & 0.382 & 0.493 & 0.506 & \textbf{0.666} & 0.349 & 0.438 & 0.456 & \textbf{0.543} & 0.718 & \textbf{0.444} & 0.779 & \textbf{0.645} \\
+\texttt{fi} & Finnish    & 47 & 0.361 & 0.443 & 0.509 & \textbf{0.732} & 0.238 & 0.299 & 0.342 & \textbf{0.535} & 0.568 & \textbf{0.412} & 0.854 & \textbf{0.769} \\
+\texttt{tr} & Turkish    & 47 & 0.209 & 0.218 & 0.248 & \textbf{0.355} & 0.198 & 0.233 & 0.254 & \textbf{0.318} & 0.778 & \textbf{0.646} & 0.804 & \textbf{0.744} \\
+\texttt{id} & Indonesian & 27 & 0.388 & 0.480 & 0.526 & \textbf{0.735} & 0.259 & 0.344 & 0.375 & \textbf{0.566} & 0.703 & \textbf{0.282} & 0.848 & \textbf{0.563} \\
+\texttt{ko} & Korean     & 37 & 0.364 & 0.433 & 0.455 & \textbf{0.646} & 0.306 & 0.419 & 0.410 & \textbf{0.524} & 0.562 & \textbf{0.406} & 0.822 & \textbf{0.646} \\
+\texttt{ta} & Tamil      & 58 & 0.320 & 0.358 & 0.428 & \textbf{0.600} & 0.301 & 0.365 & 0.390 & \textbf{0.476} & 0.719 & \textbf{0.419} & 0.678 & \textbf{0.613} \\
+\texttt{mt} & Maltese    & 55 & 0.452 & 0.527 & 0.560 & \textbf{0.744} & 0.333 & 0.453 & 0.467 & \textbf{0.541} & 0.494 & \textbf{0.294} & 0.607 & \textbf{0.506} \\
+\texttt{vi} & Vietnamese & 34 & 0.327 & 0.451 & 0.447 & \textbf{0.576} & 0.157 & 0.219 & 0.191 & \textbf{0.475} & 0.650 & \textbf{0.390} & 0.974 & \textbf{0.876} \\
+\texttt{yo} & Yoruba     & 37 & 0.379 & 0.428 & 0.459 & \textbf{0.652} & 0.211 & 0.260 & 0.281 & \textbf{0.518} & 0.595 & \textbf{0.425} & 0.648 & \textbf{0.601} \\
+\midrule
+Mean & (17 langs)  & 51.1 & 0.358 & 0.438 & 0.468 & \textbf{0.631} & 0.262 & 0.339 & 0.354 & \textbf{0.491} & 0.653 & \textbf{0.434} & 0.793 & \textbf{0.684} \\
+\bottomrule
+\end{tabular}
+\label{tab:lolo_proc}
+\end{table}
+
+\subsection{Universal Acoustic Weights vs.\ Measured Sequential Profile}
+Figure~\ref{fig:weights}A and Table~\ref{tab:all_weights} present all 24 PanPhon weights (with LOLO standard deviations) ordered by LDA-MFCC weight. Under centered equal-language fitting, acoustic distance is led by voicing (\texttt{voi}: $4.506$ MFCC / $3.067$ IS), stridency (\texttt{strid}: $4.225$ / $2.600$), sonorance (\texttt{son}: $2.421$ / $0.949$), vowel tenseness (\texttt{tense}: $2.318$ / $4.056$), vowel lowness (\texttt{lo}: $2.167$ / $3.479$), vowel rounding (\texttt{round}: $2.121$ / $3.166$), distributed place (\texttt{distr}: $1.433$ / $0.752$), nasality (\texttt{nas}: $0.941$ / $0.949$), and laterality (\texttt{lat}: $0.209$ / $2.083$).
+
+To directly test whether sequential phonotactic constraints mirror this acoustic hierarchy (rather than assuming a uniform baseline), Figure~\ref{fig:weights}B reports the arithmetic mean across the 17 corpora of the per-feature adjacent mutual information excess $\Delta I_k = I(\phi_{t,k}; \phi_{t+1,k}) - \overline{I}_{\text{CV}}$. Across the 24 features, this empirical sequential profile shows no linear or rank association with either $\hat{\mathbf{w}}_{\text{MFCC}}$ ($\rho = -0.036, p = 0.867$, $10{,}000$-resample bootstrap $95\%$ CI $[-0.514, 0.451]$) or $\hat{\mathbf{w}}_{\text{IS}}$ ($\rho = 0.071, p = 0.743$, $95\%$ CI $[-0.432, 0.528]$): anteriority (\texttt{ant}: $0.0165$ bits) and delayed release (\texttt{delrel}: $0.0033$ bits) carry substantial sequential information beyond C/V alternation despite receiving zero acoustic weight.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_feature_weights.pdf}
+\caption{(A) Universal PanPhon feature weights ($\text{mean} = 1.0$) learned for LDA-MFCC and Symmetric Itakura--Saito distances, ordered by MFCC weight (dotted vertical line marks $w = 0$). (B) 17-language arithmetic mean ($\pm 1$ SE) of per-feature adjacent sequential MI excess ($\Delta I_k$ in bits beyond C/V shuffling), showing no rank correlation with either acoustic weight profile ($\rho_{\text{MFCC}} = -0.036$, $\rho_{\text{IS}} = 0.071$).}
+\label{fig:weights}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_heatmap_weights.pdf}
+\caption{Per-language learned LDA-MFCC feature weights ($17$ languages $\times$ $24$ PanPhon features, each language normalized to $\text{mean} = 1.0$, ordered by universal weight from Table~\ref{tab:all_weights} on the horizontal axis and by language family matching Tables~1--2 on the vertical axis; horizontal lines separate the nine families, and values exceeding $6.0$ are capped at $6.0$ for color contrast), illustrating both shared universal salience (\texttt{voi}, \texttt{strid}, \texttt{son}, \texttt{tense}, \texttt{lo}, \texttt{round}) and cross-linguistic variation.}
+\label{fig:hm_weights}
+\end{figure}
+
+\subsection{2D MDS Geometry and Procrustes Alignment}
+As a complementary geometric assessment (consistent with the RSA gains above rather than an independent validation), LOLO-weighted $d_w$ reduces 2D classical MDS Procrustes disparity relative to nested $L_1$ in \textbf{17/17 languages} against LDA-MFCC ($0.653 \to 0.434$, $W = 0.0$, two-sided $p = 1.53 \times 10^{-5}$) and in \textbf{16/17 languages} against Itakura--Saito ($0.793 \to 0.684$, $W = 3.0$, two-sided $p = 7.63 \times 10^{-5}$; Figure~\ref{fig:mds_proc}A and Table~\ref{tab:lolo_proc}). Across the 17 languages, negative-eigenvalue magnitude averages $0.000$ for Euclidean LDA-MFCC, $0.172$ for Hamming, $0.184$ for $L_1$, $0.175$ for $d_w(\text{MFCC})$, and $0.486$ for compressed IS, while 2D positive-eigenvalue variance retained averages $59.1\%$ (LDA-MFCC), $62.5\%$ (Hamming), $59.6\%$ ($L_1$), $74.5\%$ ($d_w(\text{MFCC})$), and $99.0\%$ (IS). Embedding the 17 languages themselves via exploratory 2D MDS of cosine distances ($1 - \cos(\hat{\mathbf{w}}^{(i)}, \hat{\mathbf{w}}^{(j)})$) between their per-language acoustic weight profiles explains $70.5\%$ of positive-eigenvalue variance (Figure~\ref{fig:mds_proc}B), compared with $52.6\%$ under Euclidean distance (noting that variance percentages across distinct geometries are not directly comparable).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_mds_procrustes.pdf}
+\caption{(A) 2D classical MDS Procrustes disparity against LDA-MFCC maps across 17 languages ($17/17$ lower for $d_w$ vs.\ $L_1$ and Hamming). (B) 2D MDS of the 17 languages by cosine distance between per-language acoustic weight profiles ($70.5\%$ of positive-eigenvalue variance explained).}
+\label{fig:mds_proc}
+\end{figure}
+
+\subsection{Acoustic-Model-Based Validation of Triphone Sequential Coupling}
+Testing expected acoustic-model contrast between sequentially adjacent segments $(c_t, c_{t+1})$ against 1-seed unrestricted within-word permutations confirms higher expected contrast in natural words for \textbf{16/17} languages under direct LDA-MFCC ($\text{Real} = 3.834$ vs.\ $\text{Shuf} = 3.649$, mean $+0.185$, $W = 1.0$, two-sided $p = 3.05 \times 10^{-5}$) and \textbf{15/17} languages under direct Itakura--Saito ($\text{Real} = 15.862$ vs.\ $\text{Shuf} = 15.136$, mean $+0.726$, $W = 5.0$, two-sided $p = 1.53 \times 10^{-4}$).
+
+Under the stricter 20-seed C/V-template-preserving shuffle with \textbf{12-bin quantile (equal-frequency) discretization} (Table~\ref{tab:direct_tri} and Figure~\ref{fig:direct_tri}), sequential coupling $\Delta\text{NMI} > 0$ replicates robustly across all metrics:
+\begin{itemize}
+    \item \textbf{Unweighted $L_1$:} $0.0206$ ($95\%$ CI $[0.0160, 0.0251]$, $17/17 > 0$, $W = 0.0, p = 1.53 \times 10^{-5}$).
+    \item \textbf{LOLO-$w$ (IS weights):} $0.0203$ ($95\%$ CI $[0.0154, 0.0256]$, $17/17 > 0$, $W = 0.0, p = 1.53 \times 10^{-5}$).
+    \item \textbf{Direct Itakura--Saito:} $0.0184$ ($95\%$ CI $[0.0146, 0.0223]$, $17/17 > 0$, $W = 0.0, p = 1.53 \times 10^{-5}$).
+    \item \textbf{Unweighted Hamming:} $0.0158$ ($95\%$ CI $[0.0112, 0.0204]$, $16/17 > 0$, $p = 3.05 \times 10^{-5}$).
+    \item \textbf{LOLO-$w$ (MFCC weights):} $0.0157$ ($95\%$ CI $[0.0110, 0.0206]$, $17/17 > 0$, $p = 1.53 \times 10^{-5}$).
+    \item \textbf{Direct LDA-MFCC:} $0.0134$ ($95\%$ CI $[0.0090, 0.0182]$, $16/17 > 0$, $p = 3.05 \times 10^{-5}$).
+\end{itemize}
+Notice that equalizing marginal bin occupancy via quantile binning removes the apparent disadvantage of Itakura--Saito seen under equal-width bins ($0.0113$ vs.\ $0.0186$): under quantile bins, direct IS ($0.0184$) and IS-weighted $d_w$ ($0.0203$) match unweighted $L_1$ ($0.0206$) and exceed Hamming ($0.0158$). Although $\Delta\text{NMI} \approx 0.013$--$0.021$ is modest in absolute magnitude, Figure~\ref{fig:hm_triphones} shows why: both Korean and Portuguese exhibit coherent diagonal and off-diagonal enrichment/depletion bands ($\pm 1.5$ $\log_2$ units relative to C/V-shuffled expectations), with Korean showing stronger depletion at extreme mismatches and Portuguese showing sharper mid-band enrichment. Restricting the sample to the $12$ high-coverage languages ($\text{Cov.} \ge 75\%$) leaves all conclusions unchanged ($\Delta\text{NMI} > 0$ in $12/12$ languages for $L_1$, $d_{\text{dirIS}}$, $d_{w,\text{MFCC}}$, and $d_{w,\text{IS}}$, and $11/12$ for Hamming and $d_{\text{dirMFCC}}$); in the remaining lower-coverage languages, excluded tokens concentrate on a few missing inventory phones (e.g., \texttt{de} $38.2\%$: \textipa{r, E:, I\textsubarch{}, \textturna\textsubarch{}}; \texttt{es} $53.1\%$: \textipa{t, d}; \texttt{fr} $53.3\%$: \textipa{\;R}; \texttt{hu} $58.6\%$: \textipa{6}). Increasing the C/V-shuffle ensemble to $100$ Monte Carlo seeds confirms tight null stability (mean null SD $= 0.00183$--$0.00197$, with $17/17 > 0, p = 1.53 \times 10^{-5}$ for $L_1$, $d_{\text{dirIS}}$, and $d_{w,\text{IS}}$). Moreover, under a $100$-seed \textbf{position-aware C/V shuffle} controlling simultaneously for C/V class and word-initial/medial/final slot, sequential coupling remains positive in $17/17$ languages ($p = 1.53 \times 10^{-5}$) across $L_1$ ($0.0259$), $d_{\text{dirMFCC}}$ ($0.0269$), $d_{\text{dirIS}}$ ($0.0328$), $d_{w,\text{MFCC}}$ ($0.0303$), and $d_{w,\text{IS}}$ ($0.0315$). Meanwhile, binning-free linear Pearson $|r|$ between $(d_1, d_2)$ calculated per language and averaged across the 17 corpora shows no consistent excess over C/V-shuffled baselines ($0.0084$ Hamming, $p = 0.487$), indicating that the observed sequential dependence is not adequately captured by a linear association measure.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/paperA_direct_triphones.pdf}
+\caption{12-bin quantile sequential coupling excess ($\Delta\text{NMI} = \text{NMI}_{\text{real}} - \overline{\text{NMI}}_{\text{CV}}$ over 20 C/V-shuffle seeds) across 17 languages for unweighted Hamming, unweighted $L_1$, direct acoustic-model distances (LDA-MFCC and IS), and LOLO-weighted $d_w$ (MFCC and IS).}
+\label{fig:direct_tri}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/paperA_heatmap_triphones.pdf}
+\caption{2D quantile-binned sequential coupling heatmaps ($\log_2(P_{\text{real}}(d_1, d_2) / \overline{P}_{\text{CV}}(d_1, d_2))$) for Korean and Portuguese under unweighted $L_1$ and direct Itakura--Saito divergence, showing structured enrichment (red) and depletion (blue) beyond C/V-template shuffling.}
+\label{fig:hm_triphones}
+\end{figure}
+
+\begin{table}[htbp]
+\caption{Direct acoustic triphone validation across 17 UD corpora: token coverage (Cov., \% of words $\ge 3$ segments fully covered), retained triphones ($N_{\text{tri}}$), and 12-bin quantile $\Delta\text{NMI}$ using unweighted Hamming, unweighted $L_1$, direct acoustic-model distances, and LOLO-weighted $d_w$.}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Code & Language & Cov. (\%) & $N_{\text{tri}}$ & $\Delta\text{NMI}_{\text{Ham}}$ & $\Delta\text{NMI}_{L_1}$ & $\Delta\text{NMI}_{\text{dirMFCC}}$ & $\Delta\text{NMI}_{\text{dirIS}}$ & $\Delta\text{NMI}_{w,\text{MFCC}}$ & $\Delta\text{NMI}_{w,\text{IS}}$ \\
+\midrule
+\texttt{en} & English    &  78.5 & 257,726 & 0.0237 & 0.0282 & 0.0038 & 0.0097 & 0.0087 & 0.0152 \\
+\texttt{de} & German     &  38.2 & 156,758 & 0.0065 & 0.0160 & 0.0019 & 0.0232 & 0.0124 & 0.0161 \\
+\texttt{pt} & Portuguese &  93.7 & 370,862 & 0.0199 & 0.0278 & 0.0196 & 0.0214 & 0.0286 & 0.0266 \\
+\texttt{es} & Spanish    &  53.1 & 372,002 & 0.0380 & 0.0316 & 0.0312 & 0.0262 & 0.0177 & 0.0206 \\
+\texttt{fr} & French     &  53.3 & 248,719 & 0.0121 & 0.0167 & 0.0234 & 0.0107 & 0.0153 & 0.0212 \\
+\texttt{pl} & Polish     & 100.0 & 840,898 & 0.0222 & 0.0279 & 0.0097 & 0.0168 & 0.0118 & 0.0088 \\
+\texttt{ru} & Russian    &  99.0 & 244,611 & 0.0118 & 0.0192 & 0.0082 & 0.0034 & 0.0083 & 0.0133 \\
+\texttt{hi} & Hindi      & 100.0 & 589,194 & 0.0125 & 0.0110 & 0.0021 & 0.0174 & 0.0070 & 0.0109 \\
+\texttt{hu} & Hungarian  &  58.6 &  34,924 & 0.0045 & 0.0103 & 0.0117 & 0.0169 & 0.0170 & 0.0116 \\
+\texttt{fi} & Finnish    &  86.8 & 534,966 & 0.0102 & 0.0265 & 0.0150 & 0.0149 & 0.0072 & 0.0149 \\
+\texttt{tr} & Turkish    &  80.9 &  97,751 & 0.0210 & 0.0228 & 0.0157 & 0.0244 & 0.0207 & 0.0269 \\
+\texttt{id} & Indonesian &  99.9 & 303,535 & $-0.0011$ & 0.0086 & 0.0141 & 0.0202 & 0.0109 & 0.0116 \\
+\texttt{ko} & Korean     &  96.6 & 230,466 & 0.0227 & 0.0238 & 0.0189 & 0.0257 & 0.0301 & 0.0340 \\
+\texttt{ta} & Tamil      & 100.0 &  28,993 & 0.0185 & 0.0348 & 0.0084 & 0.0200 & 0.0330 & 0.0401 \\
+\texttt{mt} & Maltese    &  91.6 &  50,431 & 0.0104 & 0.0076 & $-0.0013$ & 0.0112 & 0.0000 & 0.0152 \\
+\texttt{vi} & Vietnamese &  74.0 &  20,367 & 0.0299 & 0.0344 & 0.0353 & 0.0393 & 0.0347 & 0.0465 \\
+\texttt{yo} & Yoruba     &  92.7 &   7,773 & 0.0053 & 0.0028 & 0.0109 & 0.0109 & 0.0027 & 0.0107 \\
+\midrule
+Mean & (17 langs)  & 82.2 & 258,234 & 0.0158 & \textbf{0.0206} & 0.0134 & 0.0184 & 0.0157 & 0.0203 \\
+$>0$ & (two-sided $p$) & --- & --- & 16/17 ($3.1\times 10^{-5}$) & 17/17 ($1.5\times 10^{-5}$) & 16/17 ($3.1\times 10^{-5}$) & 17/17 ($1.5\times 10^{-5}$) & 17/17 ($1.5\times 10^{-5}$) & 17/17 ($1.5\times 10^{-5}$) \\
+\bottomrule
+\end{tabular}%
+}
+\label{tab:direct_tri}
+\end{table}
+
+\section{Discussion, Limitations, and Conclusion}
+Our results establish two empirical conclusions. First, \textbf{an acoustic-model-grounded weighted distinctive-feature metric $d_w$ transfers out-of-sample across the 17 sampled languages from nine families}, beating unweighted Hamming, nested unweighted $L_1$, and random weight permutations in $17/17$ languages ($p = 1.53 \times 10^{-5}$) for both LDA-MFCC ($\rho = 0.631$, $+34.8\%$ over $L_1$) and Symmetric Itakura--Saito ($\rho = 0.491$, $+38.7\%$), and reducing 2D MDS Procrustes disparity in $17/17$ languages ($0.653 \to 0.434$ MFCC). Within-class breakdown shows that global gains are driven strongly by consonant--consonant ($17/17$) and vowel--consonant ($17/17$) pairs, whereas fitting class-specific weights ($d_w^{VV}$) is required to outperform $L_1$ within vowel--vowel pairs ($15/17$ MFCC, $17/17$ IS). Phonetically, primary place features such as anteriority (\texttt{ant}) and labiality (\texttt{lab}) receive zero weight in both acoustic models (and \texttt{cor} receives modest weight: $0.745$ MFCC / $0.171$ IS); this corresponds with \citet{miller1955} (where place cues are far less robust than voicing, nasality, and stridency), though it directly characterizes information preserved by context-averaged GMM-HMM centroids rather than human perceptual confusion. Moreover, while universal weights provide a strong cross-linguistic baseline, per-language fits (Figure~\ref{fig:hm_weights}) exhibit genuine cross-linguistic variation reflecting differences in phonological inventories, training corpora, and language-specific acoustic models.
+
+Second, \textbf{sequential triphone coupling beyond C/V alternation and word-position slots replicates in acoustic-model space}: under quantile-binned NMI, direct Itakura--Saito ($17/17$, $0.0184$) and IS-weighted $d_w$ ($17/17$, $0.0203$) match unweighted $L_1$ ($0.0206$). At the same time, directly measuring per-feature sequential MI excess reveals that static acoustic salience and sequential phonotactics are not linearly associated ($\rho = -0.036, 95\%$ CI $[-0.514, 0.451]$): features such as anteriority (\texttt{ant}) and delayed release (\texttt{delrel}) carry strong sequential constraints (reflecting coronal/place co-occurrence and affricate--fricative phonotactics) despite receiving zero weight in acoustic distance models.
+
+\textbf{Limitations.} Several limitations qualify these findings: (i) both acoustic targets derive from context-averaged Kaldi GMM-HMM centroids (discarding within-state covariance and multimodality) and Mel envelopes pass through a 40-to-91 LDA pseudoinverse, with independent acoustic models trained per language; (ii) VoxCommunis uses frame occupancy counts whereas the three MFA models use state-association counts (though excluding MFA leaves $14/14$ generalization and $r > 0.99$ weights intact); (iii) correlated PanPhon features can trade off weight under NNLS (though collinearity ablation confirms stable out-of-sample $\rho$); (iv) global weights optimize C--C and V--C contrasts rather than within-vowel contrasts; (v) triphone evaluations rely on G2P/lexicon transcription (Epitran vs.\ CMUdict for English) rather than phonetic transcription, and word coverage is uneven across languages ($38.2\%$ in German up to $100\%$ in Tamil); and (vi) 8 of 17 languages are Indo-European. Future work extracting frame-level raw acoustic spectra, modeling within-state covariance, and validating learned distances against human perceptual confusion data will further sharpen this bridge between acoustics and phonology.
+
+\section*{Data and Code Availability}
+All Universal Dependencies v2 treebanks (\url{https://universaldependencies.org/}), VoxCommunis acoustic models (\url{https://huggingface.co/datasets/pacscilab/VoxCommunis}), and MFA models (\url{https://huggingface.co/MontrealCorpusTools}) are publicly available. All Python extraction/analysis scripts, R \texttt{ggplot2} plotting code, and derived acoustic/feature weight tables are openly available at \url{https://github.com/leolca/triphone_feature_distance}.
+
+\appendix
+\section{PanPhon Feature Gloss and Universal Learned Weights}
+Table~\ref{tab:all_weights} lists all 24 PanPhon features with their phonological definitions, universal weights fitted across all 17 languages ($\text{mean} = 1.0$, $\lambda = 0.1$), standard deviations across the 17 LOLO folds, and the number of LOLO folds (out of 17) in which each weight exceeds $10^{-4}$.
+
+\begin{table}[htbp]
+\caption{All 24 PanPhon features, glosses, universal normalized weights ($\pm$ LOLO SD), and nonzero LOLO fold counts (out of 17, MFCC / IS).}
+\centering\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrc||llrrc}
+\toprule
+Feature & Gloss & $w_{\text{MFCC}} \pm \text{SD}$ & $w_{\text{IS}} \pm \text{SD}$ & NZ & Feature & Gloss & $w_{\text{MFCC}} \pm \text{SD}$ & $w_{\text{IS}} \pm \text{SD}$ & NZ \\
+\midrule
+\texttt{voi}    & Voice               & $4.506 \pm 0.087$ & $3.067 \pm 0.075$ & 17/17 & \texttt{cons}   & Consonantal         & $0.368 \pm 0.074$ & $0.379 \pm 0.102$ & 17/17 \\
+\texttt{strid}  & Strident            & $4.225 \pm 0.098$ & $2.600 \pm 0.083$ & 17/17 & \texttt{hi}     & High                & $0.361 \pm 0.033$ & $0.615 \pm 0.052$ & 17/17 \\
+\texttt{son}    & Sonorant            & $2.421 \pm 0.091$ & $0.949 \pm 0.084$ & 17/17 & \texttt{syl}    & Syllabic            & $0.270 \pm 0.083$ & $0.000 \pm 0.000$ & 17/0 \\
+\texttt{tense}  & Tense               & $2.318 \pm 0.079$ & $4.056 \pm 0.116$ & 17/17 & \texttt{lat}    & Lateral             & $0.209 \pm 0.099$ & $2.083 \pm 0.103$ & 16/17 \\
+\texttt{lo}     & Low                 & $2.167 \pm 0.064$ & $3.479 \pm 0.101$ & 17/17 & \texttt{hireg}  & High tone register  & $0.000 \pm 0.002$ & $0.005 \pm 0.001$ & 17/17 \\
+\texttt{round}  & Round               & $2.121 \pm 0.102$ & $3.166 \pm 0.125$ & 17/17 & \texttt{hitone} & High tone           & $0.000 \pm 0.002$ & $0.005 \pm 0.001$ & 17/17 \\
+\texttt{distr}  & Distributed         & $1.433 \pm 0.117$ & $0.752 \pm 0.198$ & 17/17 & \texttt{velaric}& Velaric (click)     & $0.000 \pm 0.002$ & $0.005 \pm 0.001$ & 17/17 \\
+\texttt{nas}    & Nasal               & $0.941 \pm 0.052$ & $0.949 \pm 0.068$ & 17/17 & \texttt{cg}     & Constricted glottis & $0.000 \pm 0.078$ & $0.000 \pm 0.000$ & 1/0 \\
+\texttt{back}   & Back                & $0.816 \pm 0.064$ & $1.021 \pm 0.078$ & 17/17 & \texttt{lab}    & Labial              & $0.000 \pm 0.000$ & $0.000 \pm 0.000$ & 0/0 \\
+\texttt{cor}    & Coronal             & $0.745 \pm 0.061$ & $0.171 \pm 0.068$ & 17/17 & \texttt{ant}    & Anterior            & $0.000 \pm 0.000$ & $0.000 \pm 0.000$ & 0/0 \\
+\texttt{long}   & Long                & $0.653 \pm 0.059$ & $0.699 \pm 0.080$ & 17/17 & \texttt{delrel} & Delayed release     & $0.000 \pm 0.007$ & $0.000 \pm 0.005$ & 2/1 \\
+\texttt{cont}   & Continuant          & $0.446 \pm 0.042$ & $0.000 \pm 0.000$ & 17/0 & \texttt{sg}     & Spread glottis      & $0.000 \pm 0.000$ & $0.000 \pm 0.000$ & 0/0 \\
+\bottomrule
+\end{tabular}
+\label{tab:all_weights}
+\end{table}
+
+\section{Family-Representative Phone Distance Heatmaps}
+\label{app:family_heatmaps}
+Figures~\ref{fig:fam_hm1} and~\ref{fig:fam_hm2} extend Figure~\ref{fig:hm_phonematrix} to one representative language from each of the remaining eight families in our sample (English, Finnish, Turkish, Indonesian, Tamil, Maltese, Vietnamese, and Yoruba), using Optimal Leaf Ordering on each language's reference LDA-MFCC matrix. Across all nine families, out-of-sample LOLO-weighted $d_w$ consistently recovers the diagonal acoustic block structure more sharply than unweighted Hamming.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_heatmap_families_1.pdf}
+\caption{Normalized phone-pair distance heatmaps (Optimal Leaf Ordering on each language's LDA-MFCC matrix) for English (Indo-European), Finnish (Uralic), Turkish (Turkic), and Indonesian (Austronesian).}
+\label{fig:fam_hm1}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/paperA_heatmap_families_2.pdf}
+\caption{Normalized phone-pair distance heatmaps (Optimal Leaf Ordering on each language's LDA-MFCC matrix) for Tamil (Dravidian), Maltese (Afro-Asiatic), Vietnamese (Austroasiatic), and Yoruba (Niger-Congo).}
+\label{fig:fam_hm2}
+\end{figure}
+
+\section{Reproducibility Details}
+\label{app:repro}
+All analyses were executed in Python 3.14 using \texttt{numpy}, \texttt{scipy}, \texttt{pandas}, \texttt{panphon}~v0.22.2, and \texttt{epitran}~v1.35.3, with visualizations rendered in R using \texttt{ggplot2}, \texttt{ggrepel}, and \texttt{patchwork}. Acoustic inventories are built from each model's \texttt{phones.txt} by stripping stress/tone/diacritic model tags where needed, removing \texttt{sil}/\texttt{spn}/\texttt{<eps>}, and retaining segments recognized by \texttt{panphon.FeatureTable().word\_to\_vector\_list()}. The exact extraction pipeline (\texttt{extract\_all17\_acoustics.py}), primary revision suite (\texttt{run\_paperA\_revisions.py}), Reviewer~3 diagnostic suite (\texttt{run\_paperA\_review03\_checks.py}), and plotting scripts (\texttt{plot\_paperA\_figures.R}, \texttt{plot\_paperA\_heatmaps.R}, \texttt{plot\_paperA\_family\_heatmaps.R}) are archived at \url{https://github.com/leolca/triphone_feature_distance}.
+
+\bibliographystyle{apacite}
+\bibliography{paperA}
+
+\end{document}
